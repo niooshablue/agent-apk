@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">تینو</string>
+    <string name="widget_description">دستیار صوتی تینو؛ برای گفتن دستور، روی ویجت بزنید.</string>
+    <string name="widget_title">تینو</string>
+    <string name="widget_subtitle">برای دستور، لمس کنید</string>
+</resources>

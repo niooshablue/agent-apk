@@ -1,0 +1,62 @@
+package ir.tino.assistant.system
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+
+enum class TinoPermission(
+    val permission: String,
+    val title: String,
+    val description: String,
+    val isCore: Boolean = true
+) {
+    RECORD_AUDIO(
+        Manifest.permission.RECORD_AUDIO,
+        "میکروفون",
+        "شنیدن دستورها و فعال‌سازی با صدای «تینو»"
+    ),
+    READ_CONTACTS(
+        Manifest.permission.READ_CONTACTS,
+        "مخاطبین",
+        "پیدا کردن مخاطب با نام فارسی برای تماس و پیامک"
+    ),
+    CALL_PHONE(
+        Manifest.permission.CALL_PHONE,
+        "تماس تلفنی",
+        "شماره‌گیری مستقیم برای مخاطب انتخاب‌شده"
+    ),
+    READ_SMS(
+        Manifest.permission.READ_SMS,
+        "خواندن پیامک",
+        "خواندن آخرین پیامک دریافتی و پیدا کردن کد تأیید"
+    ),
+    SEND_SMS(
+        Manifest.permission.SEND_SMS,
+        "ارسال پیامک",
+        "ارسال پیام پس از تأیید شما"
+    ),
+    READ_MEDIA_AUDIO(
+        Manifest.permission.READ_MEDIA_AUDIO,
+        "فایل‌های صوتی",
+        "پیدا کردن آهنگ‌های گوشی برای پخش با فرمان صوتی"
+    ),
+    POST_NOTIFICATIONS(
+        Manifest.permission.POST_NOTIFICATIONS,
+        "اعلان‌ها",
+        "نمایش وضعیت گوش دادن تینو در پس‌زمینه"
+    )
+}
+
+object PermissionUtils {
+
+    fun isGranted(context: Context, permission: TinoPermission): Boolean {
+        return ContextCompat.checkSelfPermission(context, permission.permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun missing(context: Context): List<TinoPermission> {
+        return TinoPermission.entries.filter { !isGranted(context, it) }
+    }
+
+    fun allPermissionNames(): Array<String> = TinoPermission.entries.map { it.permission }.toTypedArray()
+}
