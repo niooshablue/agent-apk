@@ -48,6 +48,21 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
 
+        val listenOnly = intent?.action == ACTION_LISTEN
+        if (!startForegroundSafe()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        engine.onWakeServiceStarted()
+        if (listenOnly) {
+            // Widget click: listen for a command in the background without opening the app.
+            engine.startWidgetListening()
+        }
+        return START_STICKY
+    }
+
+    private fun startForegroundSafe(): Boolean {
         try {
             ServiceCompat.startForeground(
                 this,
@@ -55,6 +70,7 @@ class WakeWordService : Service() {
                 buildNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             )
+            return true
         } catch (error: Exception) {
             // Android 14+ blocks a microphone foreground service when the app is in the
             // background. Keep the user's setting in that case and retry next time the app
@@ -72,12 +88,8 @@ class WakeWordService : Service() {
                     "فعال‌سازی گوش دادن پس‌زمینه ممکن نشد. دسترسی میکروفون را بررسی کنید."
                 }
             )
-            stopSelf()
-            return START_NOT_STICKY
+            return false
         }
-
-        engine.onWakeServiceStarted()
-        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -108,6 +120,7 @@ class WakeWordService : Service() {
     }
 
     private fun buildNotification(): Notification {
+        val english = engine.state.value.replyLangEn
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -128,8 +141,8 @@ class WakeWordService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ContextCompat.getColor(this, R.color.tino_widget_accent))
-            .setContentTitle("تینو گوش می‌دهد")
-            .setContentText("برای فعال‌سازی بگویید «تینو»")
+            .setContentTitle(if (english) "Tino is listening" else "تینو گوش می‌دهد")
+            .setContentText(if (english) "Say “Tino” to activate" else "برای فعال‌سازی بگویید «تینو»")
             .setContentIntent(openPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -138,12 +151,13 @@ class WakeWordService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(0, "توقف", stopPendingIntent)
+            .addAction(0, if (english) "Stop" else "توقف", stopPendingIntent)
             .build()
     }
 
     companion object {
         const val ACTION_STOP = "ir.tino.assistant.action.STOP_WAKE"
+        const val ACTION_LISTEN = "ir.tino.assistant.action.LISTEN"
         private const val ACTION_START = "ir.tino.assistant.action.START_WAKE"
         private const val CHANNEL_ID = "tino_wake_word"
         private const val NOTIFICATION_ID = 1401
@@ -151,6 +165,10 @@ class WakeWordService : Service() {
         fun start(context: Context) {
             val intent = Intent(context, WakeWordService::class.java).setAction(ACTION_START)
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun listenIntent(context: Context): Intent {
+            return Intent(context, WakeWordService::class.java).setAction(ACTION_LISTEN)
         }
 
         fun stop(context: Context) {

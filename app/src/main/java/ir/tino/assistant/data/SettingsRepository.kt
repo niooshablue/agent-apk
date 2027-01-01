@@ -31,6 +31,7 @@ class SettingsRepository(context: Context) {
                 conversationMode = prefs[Keys.CONVERSATION_MODE] ?: true,
                 speechRate = prefs[Keys.SPEECH_RATE] ?: 1.0f,
                 themeMode = prefs[Keys.THEME_MODE] ?: "system",
+                ttsLanguage = prefs[Keys.TTS_LANGUAGE] ?: "auto",
                 onboardingDone = prefs[Keys.ONBOARDING_DONE] ?: false
             )
         }
@@ -55,6 +56,10 @@ class SettingsRepository(context: Context) {
         store.edit { it[Keys.THEME_MODE] = value }
     }
 
+    suspend fun setTtsLanguage(value: String) {
+        store.edit { it[Keys.TTS_LANGUAGE] = value }
+    }
+
     suspend fun setOnboardingDone(value: Boolean) {
         store.edit { it[Keys.ONBOARDING_DONE] = value }
     }
@@ -65,6 +70,7 @@ class SettingsRepository(context: Context) {
         val CONVERSATION_MODE = booleanPreferencesKey("conversation_mode")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val TTS_LANGUAGE = stringPreferencesKey("tts_language")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     }
 }

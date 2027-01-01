@@ -1,5 +1,6 @@
 package ir.tino.assistant.util
 
+import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
@@ -21,7 +22,9 @@ object PersianDateTime {
         val dateDisplay: String,
         val dateSpeech: String,
         val timeDisplay: String,
-        val timeSpeech: String
+        val timeSpeech: String,
+        val dateSpeechEn: String,
+        val timeSpeechEn: String
     )
 
     fun toJalali(gregorianYear: Int, gregorianMonth: Int, gregorianDay: Int): JalaliDate {
@@ -73,12 +76,19 @@ object PersianDateTime {
         }
         val dateDisplay = "$weekday $day $month $year"
         val dateSpeech = "امروز $weekday $day $month $year است."
+
+        val timeFormat = SimpleDateFormat("h:mm a", Locale.US).apply { timeZone = calendar.timeZone }
+        val dateFormat = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).apply { timeZone = calendar.timeZone }
+        val timeSpeechEn = "The time is ${timeFormat.format(calendar.time)}."
+        val dateSpeechEn = "Today is ${dateFormat.format(calendar.time)}."
         return PersianNow(
             weekday = weekday,
             dateDisplay = dateDisplay,
             dateSpeech = dateSpeech,
             timeDisplay = timeDisplay,
-            timeSpeech = timeSpeech
+            timeSpeech = timeSpeech,
+            dateSpeechEn = dateSpeechEn,
+            timeSpeechEn = timeSpeechEn
         )
     }
 }

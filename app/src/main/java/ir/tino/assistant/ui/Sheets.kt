@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -76,6 +78,9 @@ fun SettingsSheet(
     onConversationModeChange: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onThemeModeChange: (String) -> Unit,
+    onTtsLanguageChange: (String) -> Unit,
+    onRetryPersianTts: () -> Unit,
+    onOpenTtsSettings: () -> Unit,
     onOpenPermissions: () -> Unit,
     onClearHistory: () -> Unit
 ) {
@@ -147,8 +152,22 @@ fun SettingsSheet(
                 Spacer(Modifier.height(10.dp))
                 NoticeCard(
                     icon = Icons.Rounded.Warning,
-                    text = "صدای فارسی روی این گوشی پیدا نشد. برای خواندن پاسخ‌ها به فارسی، زبان فارسی موتور تبدیل متن به گفتار را در تنظیمات اندروید فعال کنید.",
+                    text = "صدای فارسی روی این گوشی نصب نیست؛ پاسخ‌ها به انگلیسی خوانده می‌شوند. برای شنیدن فارسی، داده صدای فارسی را از اینترنت دریافت کنید یا از تنظیمات اندروید نصب کنید.",
                     tint = colors.tertiary
+                )
+                Spacer(Modifier.height(8.dp))
+                SettingsActionRow(
+                    icon = Icons.Rounded.CloudDownload,
+                    title = "دریافت صدای فارسی از اینترنت",
+                    subtitle = "موتور صدای سیستم، داده زبان فارسی را دانلود می‌کند.",
+                    onClick = onRetryPersianTts
+                )
+                Spacer(Modifier.height(8.dp))
+                SettingsActionRow(
+                    icon = Icons.Rounded.Settings,
+                    title = "نصب داده صدای فارسی",
+                    subtitle = "باز کردن نصب داده‌های تبدیل متن به گفتار اندروید",
+                    onClick = onOpenTtsSettings
                 )
             }
 
@@ -173,6 +192,16 @@ fun SettingsSheet(
                 onValueChangeFinished = { onSpeechRateChange(localRate) },
                 valueRange = 0.7f..1.4f,
                 steps = 6
+            )
+
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("زبان پاسخ دستیار")
+            TtsLanguageSelector(selected = ui.settings.ttsLanguage, onSelect = onTtsLanguageChange)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "خودکار: اگر صدای فارسی روی گوشی در دسترس نباشد، پاسخ‌ها انگلیسی می‌شوند. فرمان‌ها همچنان فارسی هستند.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
             )
 
             Spacer(Modifier.height(10.dp))
@@ -347,8 +376,32 @@ private fun ThemeModeSelector(
     selected: String,
     onSelect: (String) -> Unit
 ) {
+    OptionSelector(
+        selected = selected,
+        options = listOf("system" to "سیستم", "dark" to "تاریک", "light" to "روشن"),
+        onSelect = onSelect
+    )
+}
+
+@Composable
+private fun TtsLanguageSelector(
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    OptionSelector(
+        selected = selected,
+        options = listOf("auto" to "خودکار", "fa" to "فارسی", "en" to "English"),
+        onSelect = onSelect
+    )
+}
+
+@Composable
+private fun OptionSelector(
+    selected: String,
+    options: List<Pair<String, String>>,
+    onSelect: (String) -> Unit
+) {
     val colors = MaterialTheme.colorScheme
-    val options = listOf("system" to "سیستم", "dark" to "تاریک", "light" to "روشن")
     Row(
         modifier = Modifier
             .fillMaxWidth()
