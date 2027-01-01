@@ -272,7 +272,7 @@ class AssistantEngine(
                     amplitude = 0f
                 )
             }
-            scheduleStandbyListening(900)
+            scheduleStandbyListening(1500)
         } else {
             _state.update {
                 it.copy(
@@ -839,7 +839,7 @@ class AssistantEngine(
                 destroyRecognizer()
                 scheduleListeningRestart(ListenPurpose.WAKE, false, 900)
             }
-            SpeechRecognizer.ERROR_AUDIO -> scheduleListeningRestart(ListenPurpose.WAKE, false, 3000)
+            SpeechRecognizer.ERROR_AUDIO -> scheduleListeningRestart(ListenPurpose.WAKE, false, 5000)
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
             SpeechRecognizer.ERROR_SERVER,
@@ -856,7 +856,7 @@ class AssistantEngine(
                 scheduleListeningRestart(ListenPurpose.WAKE, false, 8000)
             }
             SpeechRecognizer.ERROR_NO_MATCH,
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleListeningRestart(ListenPurpose.WAKE, false, 800)
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleListeningRestart(ListenPurpose.WAKE, false, 1500)
             else -> scheduleListeningRestart(ListenPurpose.WAKE, false, 1200)
         }
     }
@@ -896,7 +896,7 @@ class AssistantEngine(
                     amplitude = 0f
                 )
             }
-            scheduleStandbyListening(1300)
+            scheduleStandbyListening(2000)
         } else {
             _state.update {
                 it.copy(
@@ -934,7 +934,7 @@ class AssistantEngine(
             _state.update {
                 it.copy(status = AssistantStatus.STANDBY, message = message, partial = "", amplitude = 0f)
             }
-            scheduleStandbyListening(1800)
+            scheduleStandbyListening(3000)
         } else {
             _state.update {
                 it.copy(
