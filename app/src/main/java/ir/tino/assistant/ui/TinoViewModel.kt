@@ -104,6 +104,14 @@ class TinoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setThemeMode(value) }
     }
 
+    fun setTtsLanguage(value: String) {
+        viewModelScope.launch { container.settingsRepository.setTtsLanguage(value) }
+    }
+
+    fun refreshPersianTts() {
+        engine.refreshPersianTts()
+    }
+
     fun completeOnboarding() {
         viewModelScope.launch { container.settingsRepository.setOnboardingDone(true) }
     }

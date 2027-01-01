@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -369,6 +370,9 @@ private fun HomeContent(
             onConversationModeChange = { viewModel.setConversationMode(it) },
             onSpeechRateChange = { viewModel.setSpeechRate(it) },
             onThemeModeChange = { viewModel.setThemeMode(it) },
+            onTtsLanguageChange = { viewModel.setTtsLanguage(it) },
+            onRetryPersianTts = { viewModel.refreshPersianTts() },
+            onOpenTtsSettings = { openTtsSettings(context) },
             onOpenPermissions = {
                 showSettings = false
                 showPermissions = true
@@ -411,6 +415,18 @@ private fun openAppSettings(context: Context) {
             Uri.fromParts("package", context.packageName, null)
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+    }
+}
+
+private fun openTtsSettings(context: Context) {
+    val installed = runCatching {
+        val intent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+    if (!installed) {
+        openAppSettings(context)
     }
 }
 
@@ -538,7 +554,7 @@ private fun HeroSection(
             onClick = onOrbClick
         )
         Text(
-            text = statusTitle(engine.status),
+            text = statusTitle(engine.status, engine.replyLangEn),
             style = MaterialTheme.typography.titleLarge,
             color = colors.onBackground,
             textAlign = TextAlign.Center,
@@ -586,13 +602,13 @@ private fun HeroSection(
     }
 }
 
-private fun statusTitle(status: AssistantStatus): String = when (status) {
-    AssistantStatus.IDLE -> "چه کاری برایتان انجام دهم؟"
-    AssistantStatus.STANDBY -> "تینو گوش می‌دهد"
-    AssistantStatus.LISTENING -> "گوش می‌دهم…"
-    AssistantStatus.PROCESSING -> "در حال انجام…"
-    AssistantStatus.SPEAKING -> "در حال پاسخگویی…"
-    AssistantStatus.ERROR -> "به توجه شما نیاز دارم"
+private fun statusTitle(status: AssistantStatus, english: Boolean): String = when (status) {
+    AssistantStatus.IDLE -> if (english) "How can I help you?" else "چه کاری برایتان انجام دهم؟"
+    AssistantStatus.STANDBY -> if (english) "Tino is listening" else "تینو گوش می‌دهد"
+    AssistantStatus.LISTENING -> if (english) "Listening…" else "گوش می‌دهم…"
+    AssistantStatus.PROCESSING -> if (english) "Working on it…" else "در حال انجام…"
+    AssistantStatus.SPEAKING -> if (english) "Replying…" else "در حال پاسخگویی…"
+    AssistantStatus.ERROR -> if (english) "I need your attention" else "به توجه شما نیاز دارم"
 }
 
 @Composable

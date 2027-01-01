@@ -21,6 +21,7 @@ import ir.tino.assistant.data.AssistantSettings
 import ir.tino.assistant.data.ChatChoice
 import ir.tino.assistant.data.ChatMessage
 import ir.tino.assistant.data.HistoryRepository
+import ir.tino.assistant.data.LocalizedText
 import ir.tino.assistant.data.SettingsRepository
 import ir.tino.assistant.nlu.CommandIntent
 import ir.tino.assistant.nlu.CommandParser
@@ -55,22 +56,39 @@ import java.util.Locale
 import java.util.UUID
 
 enum class AssistantStatus { IDLE, STANDBY, LISTENING, PROCESSING, SPEAKING, ERROR }
+enum class ReplyLang { FA, EN }
 
 data class EngineState(
     val status: AssistantStatus = AssistantStatus.IDLE,
-    val message: String = EngineMessages.IDLE,
+    val message: String = EngineMessages.IDLE.fa,
     val partial: String = "",
     val amplitude: Float = 0f,
     val wakeServiceRunning: Boolean = false,
-    val persianTtsAvailable: Boolean = true
+    val persianTtsAvailable: Boolean = true,
+    val replyLangEn: Boolean = false
 )
 
 object EngineMessages {
-    const val IDLE = "برای شروع، میکروفون را لمس کنید یا دستور را بنویسید."
-    const val STANDBY = "کافی است بگویید «تینو» تا فعال شوم."
-    const val LISTENING = "دستورتان را بفرمایید."
-    const val THINKING = "در حال پردازش دستور…"
-    const val SPEAKING = "در حال خواندن پاسخ برای شما…"
+    val IDLE = LocalizedText(
+        "برای شروع، میکروفون را لمس کنید یا دستور را بنویسید.",
+        "To start, tap the microphone or type a command."
+    )
+    val STANDBY = LocalizedText(
+        "کافی است بگویید «تینو» تا فعال شوم.",
+        "Just say “Tino” to activate me."
+    )
+    val LISTENING = LocalizedText(
+        "دستورتان را بفرمایید.",
+        "Go ahead, I'm listening."
+    )
+    val THINKING = LocalizedText(
+        "در حال پردازش دستور…",
+        "Processing your command…"
+    )
+    val SPEAKING = LocalizedText(
+        "در حال خواندن پاسخ برای شما…",
+        "Reading your reply…"
+    )
 }
 
 private enum class ListenPurpose { NONE, WAKE, COMMAND }
@@ -112,6 +130,9 @@ class AssistantEngine(
     private var settings = AssistantSettings()
     private var serviceActive = false
     private var appVisible = false
+    private var widgetSession = false
+    private var persianTtsAvailable = true
+    private var englishTtsAvailable = true
 
     private var purpose = ListenPurpose.NONE
     private var sessionSource = SessionSource.NONE
@@ -146,6 +167,7 @@ class AssistantEngine(
                 if (ttsReady) {
                     runCatching { tts?.setSpeechRate(newSettings.speechRate.coerceIn(0.6f, 1.6f)) }
                 }
+                _state.update { it.copy(replyLangEn = replyLang == ReplyLang.EN) }
             }
         }
     }
@@ -156,6 +178,9 @@ class AssistantEngine(
 
     fun setAppVisible(visible: Boolean) {
         appVisible = visible
+        if (visible) {
+            widgetSession = false
+        }
         if (visible && ttsFailed) {
             // Try again after the user comes back, for example after installing a TTS engine.
             ttsFailed = false
@@ -176,7 +201,7 @@ class AssistantEngine(
                 _state.update {
                     it.copy(
                         status = AssistantStatus.STANDBY,
-                        message = EngineMessages.STANDBY,
+                        message = EngineMessages.STANDBY.resolved(),
                         partial = "",
                         amplitude = 0f
                     )
@@ -186,7 +211,7 @@ class AssistantEngine(
                 _state.update {
                     it.copy(
                         status = AssistantStatus.IDLE,
-                        message = EngineMessages.IDLE,
+                        message = EngineMessages.IDLE.resolved(),
                         partial = "",
                         amplitude = 0f
                     )
@@ -209,6 +234,7 @@ class AssistantEngine(
 
     fun onWakeServiceStopped() {
         serviceActive = false
+        widgetSession = false
         _state.update { it.copy(wakeServiceRunning = false) }
         if (purpose == ListenPurpose.WAKE || _state.value.status == AssistantStatus.STANDBY) {
             purpose = ListenPurpose.NONE
@@ -218,7 +244,7 @@ class AssistantEngine(
             _state.update {
                 it.copy(
                     status = AssistantStatus.IDLE,
-                    message = EngineMessages.IDLE,
+                    message = EngineMessages.IDLE.resolved(),
                     partial = "",
                     amplitude = 0f
                 )
@@ -253,6 +279,28 @@ class AssistantEngine(
         beginListening(ListenPurpose.COMMAND, isFollowUp = false)
     }
 
+    /** Starts a one-off background listening session requested from the home-screen widget. */
+    fun startWidgetListening() {
+        widgetSession = true
+        startManualListening()
+    }
+
+    /** Retries installing Persian voice data; the engine downloads it from the internet. */
+    fun refreshPersianTts() {
+        val engine = tts
+        if (engine == null || !ttsReady) {
+            ttsFailed = false
+            ensureTts()
+            return
+        }
+        if (isPersianVoiceAvailable(engine)) {
+            persianTtsAvailable = true
+            _state.update { it.copy(persianTtsAvailable = true, replyLangEn = replyLang == ReplyLang.EN) }
+            return
+        }
+        requestPersianVoiceDownload()
+    }
+
     fun stopInteraction() {
         operationJob?.cancel()
         operationJob = null
@@ -263,11 +311,15 @@ class AssistantEngine(
         cancelRecognizer()
         sessionSource = SessionSource.NONE
         isFollowUp = false
+        widgetSession = false
         if (serviceActive) {
             _state.update {
                 it.copy(
                     status = AssistantStatus.STANDBY,
-                    message = "گفتگو متوقف شد. برای شروع دوباره بگویید «تینو».",
+                    message = localize(
+                        "گفتگو متوقف شد. برای شروع دوباره بگویید «تینو».",
+                        "Conversation stopped. Say “Tino” to start again."
+                    ).resolved(),
                     partial = "",
                     amplitude = 0f
                 )
@@ -277,7 +329,10 @@ class AssistantEngine(
             _state.update {
                 it.copy(
                     status = AssistantStatus.IDLE,
-                    message = "گفتگو متوقف شد. هر وقت خواستید دوباره شروع کنید.",
+                    message = localize(
+                        "گفتگو متوقف شد. هر وقت خواستید دوباره شروع کنید.",
+                        "Conversation stopped. Tap the microphone whenever you want to start again."
+                    ).resolved(),
                     partial = "",
                     amplitude = 0f
                 )
@@ -320,17 +375,19 @@ class AssistantEngine(
         isFollowUp = false
 
         val userLabel = when {
-            pending is PendingAction.ConfirmSms && choiceId == pending.confirmId -> "بله، ارسال کن"
-            pending is PendingAction.ConfirmSms && choiceId == pending.cancelId -> "لغو"
+            pending is PendingAction.ConfirmSms && choiceId == pending.confirmId -> localize("بله، ارسال کن", "Yes, send").resolved()
+            pending is PendingAction.ConfirmSms && choiceId == pending.cancelId -> localize("لغو", "Cancel").resolved()
             pending is PendingAction.CallChoice ->
-                pending.options.firstOrNull { it.id == choiceId }?.let { choiceLabel(it.candidate) } ?: "انتخاب"
+                pending.options.firstOrNull { it.id == choiceId }?.let { choiceLabel(it.candidate) }
+                    ?: localize("انتخاب", "Select").resolved()
             pending is PendingAction.SmsChoice ->
-                pending.options.firstOrNull { it.id == choiceId }?.let { choiceLabel(it.candidate) } ?: "انتخاب"
-            else -> "انتخاب"
+                pending.options.firstOrNull { it.id == choiceId }?.let { choiceLabel(it.candidate) }
+                    ?: localize("انتخاب", "Select").resolved()
+            else -> localize("انتخاب", "Select").resolved()
         }
         addMessage(ChatMessage(id = UUID.randomUUID().toString(), role = "user", text = userLabel))
         _state.update {
-            it.copy(status = AssistantStatus.PROCESSING, message = EngineMessages.THINKING, partial = "", amplitude = 0f)
+            it.copy(status = AssistantStatus.PROCESSING, message = EngineMessages.THINKING.resolved(), partial = "", amplitude = 0f)
         }
 
         operationJob = scope.launch {
@@ -352,8 +409,8 @@ class AssistantEngine(
                     } else {
                         pendingAction = null
                         respond(
-                            text = "ارسال پیام لغو شد.",
-                            speech = "باشد، ارسال پیام لغو شد.",
+                            text = localize("ارسال پیام لغو شد.", "The message was not sent."),
+                            speech = localize("باشد، ارسال پیام لغو شد.", "Okay, the message was cancelled."),
                             kind = "ack",
                             followUp = true
                         )
@@ -363,6 +420,21 @@ class AssistantEngine(
             }
         }
     }
+
+    // ---------------------------------------------------------------------
+    // Reply language
+    // ---------------------------------------------------------------------
+
+    private val replyLang: ReplyLang
+        get() = when (settings.ttsLanguage) {
+            "en" -> ReplyLang.EN
+            "fa" -> if (persianTtsAvailable || !englishTtsAvailable) ReplyLang.FA else ReplyLang.EN
+            else -> if (persianTtsAvailable) ReplyLang.FA else ReplyLang.EN
+        }
+
+    private fun localize(fa: String, en: String) = LocalizedText(fa, en)
+
+    private fun LocalizedText.resolved(): String = if (replyLang == ReplyLang.EN) en else fa
 
     // ---------------------------------------------------------------------
     // Text-to-speech
@@ -377,7 +449,9 @@ class AssistantEngine(
         if (created == null) {
             ttsInitializing = false
             ttsFailed = true
-            _state.update { it.copy(persianTtsAvailable = false) }
+            persianTtsAvailable = false
+            englishTtsAvailable = false
+            _state.update { it.copy(persianTtsAvailable = false, replyLangEn = replyLang == ReplyLang.EN) }
         } else {
             tts = created
         }
@@ -395,8 +469,14 @@ class AssistantEngine(
                 .build()
             runCatching { engine.setAudioAttributes(attributes) }
             runCatching { engine.setSpeechRate(settings.speechRate.coerceIn(0.6f, 1.6f)) }
-            val persianAvailable = isPersianVoiceAvailable(engine)
-            _state.update { it.copy(persianTtsAvailable = persianAvailable) }
+            persianTtsAvailable = isPersianVoiceAvailable(engine)
+            englishTtsAvailable = isEnglishVoiceAvailable(engine)
+            _state.update {
+                it.copy(persianTtsAvailable = persianTtsAvailable, replyLangEn = replyLang == ReplyLang.EN)
+            }
+            if (!persianTtsAvailable) {
+                requestPersianVoiceDownload()
+            }
             val pending = pendingSpeechText
             if (pending != null) {
                 pendingSpeechText = null
@@ -405,9 +485,11 @@ class AssistantEngine(
         } else {
             ttsFailed = true
             ttsReady = false
+            persianTtsAvailable = false
+            englishTtsAvailable = false
             runCatching { engine?.shutdown() }
             tts = null
-            _state.update { it.copy(persianTtsAvailable = false) }
+            _state.update { it.copy(persianTtsAvailable = false, replyLangEn = replyLang == ReplyLang.EN) }
             val hadPending = pendingSpeechText != null
             pendingSpeechText = null
             if (hadPending) {
@@ -431,6 +513,45 @@ class AssistantEngine(
         val candidates = listOf(Locale.forLanguageTag("fa-IR"), Locale.forLanguageTag("fa"))
         return candidates.any { locale ->
             runCatching { engine.isLanguageAvailable(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+        }
+    }
+
+    private fun isEnglishVoiceAvailable(engine: TextToSpeech): Boolean {
+        val result = runCatching { engine.isLanguageAvailable(Locale.US) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        return result >= TextToSpeech.LANG_AVAILABLE
+    }
+
+    private fun requestPersianVoiceDownload() {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        val locale = Locale.forLanguageTag("fa-IR")
+        val result = runCatching { engine.isLanguageAvailable(locale) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (result == TextToSpeech.LANG_MISSING_DATA) {
+            // Some engines (for example Google TTS) download missing voice data from the internet.
+            runCatching { engine.setLanguage(locale) }
+            schedulePersianAvailabilityRecheck()
+        }
+    }
+
+    private fun schedulePersianAvailabilityRecheck() {
+        scope.launch {
+            delay(8000)
+            recheckPersianAvailability()
+            delay(12000)
+            recheckPersianAvailability()
+        }
+    }
+
+    private fun recheckPersianAvailability() {
+        val engine = tts ?: return
+        if (!ttsReady || persianTtsAvailable) return
+        if (isPersianVoiceAvailable(engine)) {
+            persianTtsAvailable = true
+            _state.update {
+                it.copy(persianTtsAvailable = true, replyLangEn = replyLang == ReplyLang.EN)
+            }
         }
     }
 
@@ -513,7 +634,7 @@ class AssistantEngine(
         _state.update {
             it.copy(
                 status = AssistantStatus.SPEAKING,
-                message = EngineMessages.SPEAKING,
+                message = EngineMessages.SPEAKING.resolved(),
                 partial = "",
                 amplitude = 0f
             )
@@ -553,21 +674,21 @@ class AssistantEngine(
         previousJob?.cancel()
 
         val locale = resolveLocale(engine, lang, text)
-        // If Persian is not available, show the text instead of silently falling back to English.
         if (locale == null) {
-            // Persian TTS not available - add message and return
-            _state.update {
-                it.copy(status = AssistantStatus.ERROR, message = "صداي فارسی تنظیم نشده است. پاسخ به صورت متن نمایش داده می‌شود.", partial = "", amplitude = 0f)
-            }
-            addMessage(
-                ChatMessage(id = UUID.randomUUID().toString(), role = "assistant", text = "صداي فارسی تنظیم نشده است. پاسخ به صورت متن نمایش داده می‌شود.", kind = "error")
-            )
+            // The requested language has no voice data; the reply text stays on screen.
             finishSpeech(generation)
             return
         }
         val languageResult = runCatching { engine.setLanguage(locale) }
             .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-        if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+        if (languageResult == TextToSpeech.LANG_MISSING_DATA) {
+            // Trigger a download of the missing voice data (internet) and re-check later.
+            runCatching { engine.setLanguage(locale) }
+            schedulePersianAvailabilityRecheck()
+            finishSpeech(generation)
+            return
+        }
+        if (languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
             runCatching { engine.setLanguage(Locale.getDefault()) }
         }
         runCatching { engine.setSpeechRate(settings.speechRate.coerceIn(0.6f, 1.6f)) }
@@ -664,7 +785,7 @@ class AssistantEngine(
         override fun onEndOfSpeech() {
             if (purpose == ListenPurpose.COMMAND) {
                 _state.update {
-                    it.copy(amplitude = 0f, message = "در حال پردازش گفتار…")
+                    it.copy(amplitude = 0f, message = localize("در حال پردازش گفتار…", "Processing speech…").resolved())
                 }
             }
         }
@@ -696,15 +817,15 @@ class AssistantEngine(
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (isWake) 900L else 1400L
+                if (isWake) 5000L else 1400L
             )
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (isWake) 600L else 1000L
+                if (isWake) 3500L else 1000L
             )
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                if (isWake) 600L else 700L
+                if (isWake) 1500L else 700L
             )
         }
     }
@@ -722,7 +843,7 @@ class AssistantEngine(
         _state.update {
             it.copy(
                 status = if (newPurpose == ListenPurpose.WAKE) AssistantStatus.STANDBY else AssistantStatus.LISTENING,
-                message = if (newPurpose == ListenPurpose.WAKE) EngineMessages.STANDBY else EngineMessages.LISTENING,
+                message = (if (newPurpose == ListenPurpose.WAKE) EngineMessages.STANDBY else EngineMessages.LISTENING).resolved(),
                 partial = "",
                 amplitude = 0f
             )
@@ -755,7 +876,7 @@ class AssistantEngine(
             }
             watchdogJob?.cancel()
             watchdogJob = scope.launch {
-                delay(30000)
+                delay(if (newPurpose == ListenPurpose.WAKE) 120000L else 30000L)
                 if (token == listenToken && purpose == newPurpose) {
                     purpose = ListenPurpose.NONE
                     cancelRecognizer()
@@ -807,7 +928,7 @@ class AssistantEngine(
                 } else {
                     purpose = ListenPurpose.NONE
                     _state.update { it.copy(amplitude = 0f) }
-                    scheduleListeningRestart(ListenPurpose.WAKE, false, 600)
+                    scheduleListeningRestart(ListenPurpose.WAKE, false, 250)
                 }
             }
             ListenPurpose.COMMAND -> {
@@ -837,7 +958,7 @@ class AssistantEngine(
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> handleMicPermissionLost()
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                 destroyRecognizer()
-                scheduleListeningRestart(ListenPurpose.WAKE, false, 900)
+                scheduleListeningRestart(ListenPurpose.WAKE, false, 400)
             }
             SpeechRecognizer.ERROR_AUDIO -> scheduleListeningRestart(ListenPurpose.WAKE, false, 3000)
             SpeechRecognizer.ERROR_NETWORK,
@@ -850,14 +971,17 @@ class AssistantEngine(
                 _state.update {
                     it.copy(
                         status = AssistantStatus.STANDBY,
-                        message = "زبان فارسی برای تشخیص گفتار در دسترس نیست. آن را در تنظیمات سرویس صوتی اضافه کنید."
+                        message = localize(
+                            "زبان فارسی برای تشخیص گفتار در دسترس نیست. آن را در تنظیمات سرویس صوتی اضافه کنید.",
+                            "Persian speech recognition is not available. Add it in the speech service settings."
+                        ).resolved()
                     )
                 }
                 scheduleListeningRestart(ListenPurpose.WAKE, false, 8000)
             }
             SpeechRecognizer.ERROR_NO_MATCH,
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleListeningRestart(ListenPurpose.WAKE, false, 800)
-            else -> scheduleListeningRestart(ListenPurpose.WAKE, false, 1200)
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleListeningRestart(ListenPurpose.WAKE, false, 250)
+            else -> scheduleListeningRestart(ListenPurpose.WAKE, false, 400)
         }
     }
 
@@ -875,11 +999,17 @@ class AssistantEngine(
             SpeechRecognizer.ERROR_SERVER,
             SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
             SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> handleSpeechUnavailable(
-                "سرویس تشخیص گفتار فارسی پاسخ نداد. اینترنت را بررسی کنید یا دستور را تایپ کنید.",
+                localize(
+                    "سرویس تشخیص گفتار فارسی پاسخ نداد. اینترنت را بررسی کنید یا دستور را تایپ کنید.",
+                    "The speech recognition service did not respond. Check the internet or type your command."
+                ),
                 addBubble = !isFollowUp
             )
             else -> handleSpeechUnavailable(
-                "در تشخیص گفتار مشکلی پیش آمد. دوباره تلاش کنید یا دستور را تایپ کنید.",
+                localize(
+                    "در تشخیص گفتار مشکلی پیش آمد. دوباره تلاش کنید یا دستور را تایپ کنید.",
+                    "Something went wrong with speech recognition. Try again or type your command."
+                ),
                 addBubble = !isFollowUp
             )
         }
@@ -891,7 +1021,10 @@ class AssistantEngine(
             _state.update {
                 it.copy(
                     status = AssistantStatus.STANDBY,
-                    message = "چیزی نشنیدم. برای شروع دوباره «تینو» بگویید.",
+                    message = localize(
+                        "چیزی نشنیدم. برای شروع دوباره «تینو» بگویید.",
+                        "I didn't catch that. Say “Tino” to start again."
+                    ).resolved(),
                     partial = "",
                     amplitude = 0f
                 )
@@ -901,7 +1034,10 @@ class AssistantEngine(
             _state.update {
                 it.copy(
                     status = AssistantStatus.IDLE,
-                    message = "چیزی نشنیدم. برای تلاش دوباره میکروفون را لمس کنید.",
+                    message = localize(
+                        "چیزی نشنیدم. برای تلاش دوباره میکروفون را لمس کنید.",
+                        "I didn't catch that. Tap the microphone to try again."
+                    ).resolved(),
                     partial = "",
                     amplitude = 0f
                 )
@@ -911,7 +1047,10 @@ class AssistantEngine(
                     ChatMessage(
                         id = UUID.randomUUID().toString(),
                         role = "assistant",
-                        text = "چیزی نشنیدم. دوباره امتحان کنید یا دستور را بنویسید.",
+                        text = localize(
+                            "چیزی نشنیدم. دوباره امتحان کنید یا دستور را بنویسید.",
+                            "I didn't catch that. Try again or type your command."
+                        ).resolved(),
                         kind = "error"
                     )
                 )
@@ -919,27 +1058,28 @@ class AssistantEngine(
         }
     }
 
-    private fun handleSpeechUnavailable(message: String, addBubble: Boolean) {
+    private fun handleSpeechUnavailable(message: LocalizedText, addBubble: Boolean) {
         if (addBubble) {
             addMessage(
                 ChatMessage(
                     id = UUID.randomUUID().toString(),
                     role = "assistant",
-                    text = message,
+                    text = message.resolved(),
                     kind = "error"
                 )
             )
         }
+        val resolvedMessage = message.resolved()
         if (serviceActive) {
             _state.update {
-                it.copy(status = AssistantStatus.STANDBY, message = message, partial = "", amplitude = 0f)
+                it.copy(status = AssistantStatus.STANDBY, message = resolvedMessage, partial = "", amplitude = 0f)
             }
             scheduleStandbyListening(1800)
         } else {
             _state.update {
                 it.copy(
                     status = if (addBubble) AssistantStatus.ERROR else AssistantStatus.IDLE,
-                    message = message,
+                    message = resolvedMessage,
                     partial = "",
                     amplitude = 0f
                 )
@@ -953,10 +1093,14 @@ class AssistantEngine(
         cancelRecognizer()
         cancelSpeech()
         sessionSource = SessionSource.NONE
+        widgetSession = false
         _state.update {
             it.copy(
                 status = AssistantStatus.ERROR,
-                message = "دسترسی میکروفون داده نشده است. آن را از بخش «مدیریت دسترسی‌ها» فعال کنید.",
+                message = localize(
+                    "دسترسی میکروفون داده نشده است. آن را از بخش «مدیریت دسترسی‌ها» فعال کنید.",
+                    "Microphone permission is not granted. Enable it in App permissions."
+                ).resolved(),
                 partial = "",
                 amplitude = 0f
             )
@@ -973,10 +1117,14 @@ class AssistantEngine(
         cancelRecognizer()
         cancelSpeech()
         sessionSource = SessionSource.NONE
+        widgetSession = false
         _state.update {
             it.copy(
                 status = AssistantStatus.ERROR,
-                message = "سرویس تشخیص گفتار روی این گوشی در دسترس نیست. یک سرویس تشخیص گفتار فارسی را نصب و فعال کنید.",
+                message = localize(
+                    "سرویس تشخیص گفتار روی این گوشی در دسترس نیست. یک سرویس تشخیص گفتار فارسی را نصب و فعال کنید.",
+                    "Speech recognition is not available on this phone. Install and enable a Persian speech recognition service."
+                ).resolved(),
                 partial = "",
                 amplitude = 0f
             )
@@ -1021,7 +1169,7 @@ class AssistantEngine(
         _state.update {
             it.copy(
                 status = AssistantStatus.STANDBY,
-                message = EngineMessages.STANDBY,
+                message = EngineMessages.STANDBY.resolved(),
                 partial = "",
                 amplitude = 0f
             )
@@ -1043,25 +1191,25 @@ class AssistantEngine(
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 role = "assistant",
-                text = "بله، در خدمتم. بفرمایید.",
+                text = localize("بله، در خدمتم. بفرمایید.", "Yes, I'm here. Go ahead.").resolved(),
                 kind = "ack"
             )
         )
         _state.update {
             it.copy(
                 status = AssistantStatus.PROCESSING,
-                message = "تینو بیدار شد…",
+                message = localize("تینو بیدار شد…", "Tino is awake…").resolved(),
                 partial = "",
                 amplitude = 0f
             )
         }
-        speakAndThen("بله، در خدمتم.", SpeechLang.PERSIAN) {
+        speakAndThen(localize("بله، در خدمتم.", "Yes, I'm here.").resolved(), SpeechLang.AUTO) {
             if (serviceActive && sessionSource == SessionSource.WAKE) {
                 beginListening(ListenPurpose.COMMAND, isFollowUp = true)
             } else {
                 sessionSource = SessionSource.NONE
                 _state.update {
-                    it.copy(status = AssistantStatus.IDLE, message = EngineMessages.IDLE, partial = "", amplitude = 0f)
+                    it.copy(status = AssistantStatus.IDLE, message = EngineMessages.IDLE.resolved(), partial = "", amplitude = 0f)
                 }
             }
         }
@@ -1077,7 +1225,7 @@ class AssistantEngine(
         sessionSource = source
         addMessage(ChatMessage(id = UUID.randomUUID().toString(), role = "user", text = text))
         _state.update {
-            it.copy(status = AssistantStatus.PROCESSING, message = EngineMessages.THINKING, partial = "", amplitude = 0f)
+            it.copy(status = AssistantStatus.PROCESSING, message = EngineMessages.THINKING.resolved(), partial = "", amplitude = 0f)
         }
         operationJob?.cancel()
         operationJob = scope.launch {
@@ -1100,14 +1248,19 @@ class AssistantEngine(
                 }
                 if (isCancelPhrase(normalized)) {
                     pendingAction = null
-                    respond(text = "باشد، لغو شد.", speech = "باشد.", kind = "ack", followUp = true)
+                    respond(
+                        text = localize("باشد، لغو شد.", "Okay, cancelled."),
+                        speech = localize("باشد.", "Okay."),
+                        kind = "ack",
+                        followUp = true
+                    )
                     return true
                 }
                 if (CommandParser.parse(rawText) != CommandIntent.Unknown) {
                     pendingAction = null
                     return false
                 }
-                promptOnly("لطفاً یکی از گزینه‌ها را بگویید یا روی آن بزنید.")
+                promptOnly(localize("لطفاً یکی از گزینه‌ها را بگویید یا روی آن بزنید.", "Please say one of the options or tap it."))
                 true
             }
             is PendingAction.SmsChoice -> {
@@ -1119,14 +1272,22 @@ class AssistantEngine(
                 }
                 if (isCancelPhrase(normalized)) {
                     pendingAction = null
-                    respond(text = "ارسال پیام لغو شد.", speech = "باشد، لغو شد.", kind = "ack", followUp = true)
+                    respond(
+                        text = localize("ارسال پیام لغو شد.", "The message was not sent."),
+                        speech = localize("باشد، لغو شد.", "Okay, cancelled."),
+                        kind = "ack",
+                        followUp = true
+                    )
                     return true
                 }
                 if (CommandParser.parse(rawText) != CommandIntent.Unknown) {
                     pendingAction = null
                     return false
                 }
-                promptOnly("لطفاً بگویید پیام برای کدام مخاطب ارسال شود یا روی یکی از گزینه‌ها بزنید.")
+                promptOnly(localize(
+                    "لطفاً بگویید پیام برای کدام مخاطب ارسال شود یا روی یکی از گزینه‌ها بزنید.",
+                    "Please say which contact the message should go to, or tap one of the options."
+                ))
                 true
             }
             is PendingAction.ConfirmSms -> {
@@ -1134,8 +1295,8 @@ class AssistantEngine(
                     isNoPhrase(normalized) -> {
                         pendingAction = null
                         respond(
-                            text = "ارسال پیام لغو شد.",
-                            speech = "باشد، ارسال پیام لغو شد.",
+                            text = localize("ارسال پیام لغو شد.", "The message was not sent."),
+                            speech = localize("باشد، ارسال پیام لغو شد.", "Okay, the message was cancelled."),
                             kind = "ack",
                             followUp = true
                         )
@@ -1151,7 +1312,10 @@ class AssistantEngine(
                         false
                     }
                     else -> {
-                        promptOnly("هنوز منتظر پاسخ شما هستم. بگویید بله تا پیام ارسال شود یا خیر تا لغو شود.")
+                        promptOnly(localize(
+                            "هنوز منتظر پاسخ شما هستم. بگویید بله تا پیام ارسال شود یا خیر تا لغو شود.",
+                            "I'm still waiting for your answer. Say yes to send the message or no to cancel."
+                        ))
                         true
                     }
                 }
@@ -1159,12 +1323,17 @@ class AssistantEngine(
             is PendingAction.AskSmsText -> {
                 if (isCancelPhrase(normalized)) {
                     pendingAction = null
-                    respond(text = "ارسال پیام لغو شد.", speech = "باشد، لغو شد.", kind = "ack", followUp = true)
+                    respond(
+                        text = localize("ارسال پیام لغو شد.", "The message was not sent."),
+                        speech = localize("باشد، لغو شد.", "Okay, cancelled."),
+                        kind = "ack",
+                        followUp = true
+                    )
                     return true
                 }
                 val messageText = rawText.trim()
                 if (messageText.isBlank()) {
-                    promptOnly("متن پیام را بگویید یا بنویسید.")
+                    promptOnly(localize("متن پیام را بگویید یا بنویسید.", "Please say or type the message text."))
                 } else {
                     val confirm = newConfirm(pending.contact, messageText)
                     askSmsConfirm(confirm)
@@ -1279,11 +1448,19 @@ class AssistantEngine(
             is CommandIntent.SendSms -> handleSendSms(intent.recipient, intent.message)
             CommandIntent.TimeNow -> {
                 val now = PersianDateTime.now()
-                respond(text = now.timeSpeech, speech = now.timeSpeech, kind = "time")
+                respond(
+                    text = localize(now.timeSpeech, now.timeSpeechEn),
+                    speech = localize(now.timeSpeech, now.timeSpeechEn),
+                    kind = "time"
+                )
             }
             CommandIntent.DateNow -> {
                 val now = PersianDateTime.now()
-                respond(text = now.dateSpeech, speech = now.dateSpeech, kind = "date")
+                respond(
+                    text = localize(now.dateSpeech, now.dateSpeechEn),
+                    speech = localize(now.dateSpeech, now.dateSpeechEn),
+                    kind = "date"
+                )
             }
             CommandIntent.BatteryStatus -> handleBattery()
             CommandIntent.PlayRandomMusic -> handlePlayMusic(random = true)
@@ -1295,15 +1472,18 @@ class AssistantEngine(
                 pendingAction = null
                 musicHelper.stop()
                 respond(
-                    text = "باشد، هر وقت لازم داشتی «تینو» بگو.",
-                    speech = "باشد.",
+                    text = localize("باشد، هر وقت لازم داشتی «تینو» بگو.", "Okay, say “Tino” whenever you need me."),
+                    speech = localize("باشد.", "Okay."),
                     kind = "ack",
                     followUp = false
                 )
             }
             CommandIntent.Unknown -> respond(
                 text = UNKNOWN_TEXT,
-                speech = "متوجه نشدم. مثلا بگویید با محمد رضایی تماس بگیر، یا آخرین پیامک را بخوان.",
+                speech = localize(
+                    "متوجه نشدم. مثلا بگویید با محمد رضایی تماس بگیر، یا آخرین پیامک را بخوان.",
+                    "I didn't understand. For example, say \"call Mohammad Rezaei\" or \"read my latest SMS\"."
+                ),
                 kind = "error",
                 followUp = true
             )
@@ -1314,19 +1494,22 @@ class AssistantEngine(
         val query = rawQuery.trim()
         if (query.isBlank()) {
             respond(
-                text = "نام مخاطب را متوجه نشدم. مثلاً بگویید «با محمد رضایی تماس بگیر».",
-                speech = "نام مخاطب را متوجه نشدم.",
+                text = localize(
+                    "نام مخاطب را متوجه نشدم. مثلاً بگویید «با محمد رضایی تماس بگیر».",
+                    "I didn't get the contact name. For example, say \"call Mohammad Rezaei\"."
+                ),
+                speech = localize("نام مخاطب را متوجه نشدم.", "I didn't get the contact name."),
                 kind = "error",
                 followUp = true
             )
             return
         }
         if (!ContactResolver.isPhoneNumber(query) && !PermissionUtils.isGranted(appContext, TinoPermission.READ_CONTACTS)) {
-            respondNeedPermission("پیدا کردن مخاطب", TinoPermission.READ_CONTACTS)
+            respondNeedPermission(localize("پیدا کردن مخاطب", "finding contacts"), TinoPermission.READ_CONTACTS)
             return
         }
         if (!PermissionUtils.isGranted(appContext, TinoPermission.CALL_PHONE)) {
-            respondNeedPermission("تماس تلفنی", TinoPermission.CALL_PHONE)
+            respondNeedPermission(localize("تماس تلفنی", "making phone calls"), TinoPermission.CALL_PHONE)
             return
         }
 
@@ -1339,8 +1522,8 @@ class AssistantEngine(
                     ChatChoice(option.id, choiceLabel(option.candidate), if (index == 0) "primary" else "secondary")
                 }
                 respond(
-                    text = "چند مخاطب پیدا کردم. با کدام تماس بگیرم؟",
-                    speech = "چند مخاطب پیدا کردم. کدام را می‌خواهید؟",
+                    text = localize("چند مخاطب پیدا کردم. با کدام تماس بگیرم؟", "I found several contacts. Who should I call?"),
+                    speech = localize("چند مخاطب پیدا کردم. کدام را می‌خواهید؟", "I found several contacts. Which one do you want?"),
                     kind = "choice",
                     choices = choices,
                     followUp = true
@@ -1354,22 +1537,32 @@ class AssistantEngine(
                         ChatChoice(option.id, choiceLabel(option.candidate), if (index == 0) "primary" else "secondary")
                     }
                     respond(
-                        text = "مخاطبی با نام «${result.query}» پیدا نکردم. شاید منظورتان یکی از این افراد بود؟",
-                        speech = "مخاطبی با این نام پیدا نکردم. شاید منظورتان ${result.suggestions.first().name} بود؟",
+                        text = localize(
+                            "مخاطبی با نام «${result.query}» پیدا نکردم. شاید منظورتان یکی از این افراد بود؟",
+                            "I couldn't find a contact named “${result.query}”. Did you mean one of these people?"
+                        ),
+                        speech = localize(
+                            "مخاطبی با این نام پیدا نکردم. شاید منظورتان ${result.suggestions.first().name} بود؟",
+                            "I couldn't find a contact with that name. Did you mean ${result.suggestions.first().name}?"
+                        ),
                         kind = "error",
                         choices = choices,
                         followUp = true
                     )
                 } else {
                     respond(
-                        text = "مخاطبی با نام «${result.query}» در دفترچه تلفن پیدا نکردم.",
-                        speech = "مخاطبی با این نام پیدا نکردم.",
+                        text = localize(
+                            "مخاطبی با نام «${result.query}» در دفترچه تلفن پیدا نکردم.",
+                            "I couldn't find a contact named “${result.query}” in your contacts."
+                        ),
+                        speech = localize("مخاطبی با این نام پیدا نکردم.", "I couldn't find a contact with that name."),
                         kind = "error",
                         followUp = true
                     )
                 }
             }
-            ContactLookupResult.NoPermission -> respondNeedPermission("پیدا کردن مخاطب", TinoPermission.READ_CONTACTS)
+            ContactLookupResult.NoPermission ->
+                respondNeedPermission(localize("پیدا کردن مخاطب", "finding contacts"), TinoPermission.READ_CONTACTS)
         }
     }
 
@@ -1378,8 +1571,8 @@ class AssistantEngine(
         val number = contact.number
         val detail = if (label.startsWith("شماره ")) null else PersianText.toPersianDigits(number)
         respond(
-            text = "در حال تماس با $label…",
-            speech = "در حال تماس با $label.",
+            text = localize("در حال تماس با $label…", "Calling $label…"),
+            speech = localize("در حال تماس با $label.", "Calling $label."),
             kind = "call",
             detail = detail,
             followUp = false,
@@ -1393,8 +1586,14 @@ class AssistantEngine(
                                 callNotificationHelper.showCallNotification(label, number)
                             if (notified) {
                                 respond(
-                                    text = "شماره‌گیری مستقیم ممکن نشد. روی اعلان «تماس با $label» بزنید تا تماس برقرار شود.",
-                                    speech = "شماره‌گیری مستقیم ممکن نشد. برای تماس روی اعلان بزنید.",
+                                    text = localize(
+                                        "شماره‌گیری مستقیم ممکن نشد. روی اعلان «تماس با $label» بزنید تا تماس برقرار شود.",
+                                        "Direct dialing wasn't possible. Tap the “Call $label” notification to start the call."
+                                    ),
+                                    speech = localize(
+                                        "شماره‌گیری مستقیم ممکن نشد. برای تماس روی اعلان بزنید.",
+                                        "Direct dialing wasn't possible. Tap the notification to call."
+                                    ),
                                     kind = "call",
                                     detail = detail,
                                     followUp = false
@@ -1404,7 +1603,10 @@ class AssistantEngine(
                                     ChatMessage(
                                         id = UUID.randomUUID().toString(),
                                         role = "assistant",
-                                        text = "شماره‌گیری مستقیم ممکن نشد؛ شماره در برنامه تماس باز شد. دکمه تماس را بزنید.",
+                                        text = localize(
+                                            "شماره‌گیری مستقیم ممکن نشد؛ شماره در برنامه تماس باز شد. دکمه تماس را بزنید.",
+                                            "Direct dialing wasn't possible; the number opened in the phone app. Tap the call button."
+                                        ).resolved(),
                                         kind = "error"
                                     )
                                 )
@@ -1415,16 +1617,25 @@ class AssistantEngine(
                             val notified = callNotificationHelper.showCallNotification(label, number)
                             if (notified) {
                                 respond(
-                                    text = "تماس مستقیم ممکن نشد. برای برقراری تماس روی اعلان «تماس با $label» بزنید.",
-                                    speech = "تماس مستقیم ممکن نشد. برای تماس روی اعلان بزنید.",
+                                    text = localize(
+                                        "تماس مستقیم ممکن نشد. برای برقراری تماس روی اعلان «تماس با $label» بزنید.",
+                                        "The call couldn't be placed directly. Tap the “Call $label” notification to connect the call."
+                                    ),
+                                    speech = localize(
+                                        "تماس مستقیم ممکن نشد. برای تماس روی اعلان بزنید.",
+                                        "The call couldn't be placed directly. Tap the notification to call."
+                                    ),
                                     kind = "call",
                                     detail = detail,
                                     followUp = false
                                 )
                             } else {
                                 respond(
-                                    text = "تماس برقرار نشد. ممکن است امکان تماس تلفنی روی این دستگاه فعال نباشد یا دسترسی اعلان‌ها داده نشده باشد.",
-                                    speech = "تماس برقرار نشد.",
+                                    text = localize(
+                                        "تماس برقرار نشد. ممکن است امکان تماس تلفنی روی این دستگاه فعال نباشد یا دسترسی اعلان‌ها داده نشده باشد.",
+                                        "The call could not be connected. Phone calling may be unavailable on this device or notification access may not be granted."
+                                    ),
+                                    speech = localize("تماس برقرار نشد.", "The call could not be connected."),
                                     kind = "error",
                                     followUp = true
                                 )
@@ -1438,14 +1649,14 @@ class AssistantEngine(
 
     private suspend fun handleReadLastSms(intent: CommandIntent.ReadLastSms) {
         if (!PermissionUtils.isGranted(appContext, TinoPermission.READ_SMS)) {
-            respondNeedPermission("خواندن پیامک", TinoPermission.READ_SMS)
+            respondNeedPermission(localize("خواندن پیامک", "reading SMS"), TinoPermission.READ_SMS)
             return
         }
         val item = withContext(Dispatchers.IO) { smsHelper.latestInbox() }
         if (item == null) {
             respond(
-                text = "هیچ پیامک دریافتی پیدا نکردم.",
-                speech = "هیچ پیامک دریافتی پیدا نکردم.",
+                text = localize("هیچ پیامک دریافتی پیدا نکردم.", "I couldn't find any received SMS."),
+                speech = localize("هیچ پیامک دریافتی پیدا نکردم.", "I couldn't find any received SMS."),
                 kind = "error",
                 followUp = true
             )
@@ -1455,8 +1666,8 @@ class AssistantEngine(
         val body = item.body.trim()
         if (body.isEmpty()) {
             respond(
-                text = "آخرین پیامک دریافتی از $senderName خالی است.",
-                speech = "آخرین پیامک دریافتی خالی است.",
+                text = localize("آخرین پیامک دریافتی از $senderName خالی است.", "Your latest received SMS from $senderName is empty."),
+                speech = localize("آخرین پیامک دریافتی خالی است.", "The latest received SMS is empty."),
                 kind = "error",
                 sender = senderName,
                 followUp = true
@@ -1464,23 +1675,34 @@ class AssistantEngine(
             return
         }
         val persian = PersianText.hasPersian(body)
-        val speechLang = if (persian) SpeechLang.PERSIAN else SpeechLang.ENGLISH
+        val speechLang = if (persian && persianTtsAvailable) SpeechLang.PERSIAN else SpeechLang.ENGLISH
 
         when {
             intent.read && intent.copy -> {
                 val copied = copyToClipboard(body)
                 val speech = if (persian) {
-                    "آخرین پیامک دریافتی از $senderName است. $body. " +
-                        if (copied) "متن پیام را هم کپی کردم." else "کپی متن پیام انجام نشد."
+                    localize(
+                        fa = "آخرین پیامک دریافتی از $senderName است. $body. " +
+                            if (copied) "متن پیام را هم کپی کردم." else "کپی متن پیام انجام نشد.",
+                        en = "Your latest received SMS is from $senderName. $body. " +
+                            if (copied) "I also copied the message text." else "Copying the message text failed."
+                    )
                 } else {
-                    body
+                    localize(body, body)
                 }
                 respond(
-                    text = if (copied) {
-                        "آخرین پیامک دریافتی از $senderName (متن پیام کپی شد):"
-                    } else {
-                        "آخرین پیامک دریافتی از $senderName (کپی متن ممکن نشد):"
-                    },
+                    text = localize(
+                        fa = if (copied) {
+                            "آخرین پیامک دریافتی از $senderName (متن پیام کپی شد):"
+                        } else {
+                            "آخرین پیامک دریافتی از $senderName (کپی متن ممکن نشد):"
+                        },
+                        en = if (copied) {
+                            "Your latest received SMS from $senderName (message copied):"
+                        } else {
+                            "Your latest received SMS from $senderName (copy failed):"
+                        }
+                    ),
                     speech = speech,
                     speechLang = speechLang,
                     kind = "sms",
@@ -1492,12 +1714,22 @@ class AssistantEngine(
             intent.copy -> {
                 val copied = copyToClipboard(body)
                 respond(
-                    text = if (copied) {
-                        "متن آخرین پیامک دریافتی از $senderName کپی شد."
-                    } else {
-                        "کپی متن آخرین پیامک ممکن نشد."
-                    },
-                    speech = if (copied) "متن آخرین پیامک از $senderName کپی شد." else "کپی متن پیام انجام نشد.",
+                    text = localize(
+                        fa = if (copied) {
+                            "متن آخرین پیامک دریافتی از $senderName کپی شد."
+                        } else {
+                            "کپی متن آخرین پیامک ممکن نشد."
+                        },
+                        en = if (copied) {
+                            "The latest received SMS from $senderName was copied."
+                        } else {
+                            "Could not copy the latest SMS text."
+                        }
+                    ),
+                    speech = localize(
+                        fa = if (copied) "متن آخرین پیامک از $senderName کپی شد." else "کپی متن پیام انجام نشد.",
+                        en = if (copied) "The latest SMS from $senderName was copied." else "Copying the message failed."
+                    ),
                     kind = "sms",
                     detail = body,
                     sender = senderName,
@@ -1506,8 +1738,18 @@ class AssistantEngine(
             }
             else -> {
                 respond(
-                    text = "آخرین پیامک دریافتی از $senderName:",
-                    speech = if (persian) "آخرین پیامک دریافتی از $senderName است. $body" else body,
+                    text = localize(
+                        fa = "آخرین پیامک دریافتی از $senderName:",
+                        en = "Your latest received SMS from $senderName:"
+                    ),
+                    speech = if (persian) {
+                        localize(
+                            fa = "آخرین پیامک دریافتی از $senderName است. $body",
+                            en = "Your latest received SMS is from $senderName. $body"
+                        )
+                    } else {
+                        localize(body, body)
+                    },
                     speechLang = speechLang,
                     kind = "sms",
                     detail = body,
@@ -1520,14 +1762,17 @@ class AssistantEngine(
 
     private suspend fun handleOtp(intent: CommandIntent.Otp) {
         if (!PermissionUtils.isGranted(appContext, TinoPermission.READ_SMS)) {
-            respondNeedPermission("خواندن پیامک", TinoPermission.READ_SMS)
+            respondNeedPermission(localize("خواندن پیامک", "reading SMS"), TinoPermission.READ_SMS)
             return
         }
         val item = withContext(Dispatchers.IO) { smsHelper.latestInbox() }
         if (item == null) {
             respond(
-                text = "هیچ پیامک دریافتی برای پیدا کردن کد تأیید وجود ندارد.",
-                speech = "هیچ پیامک دریافتی پیدا نکردم.",
+                text = localize(
+                    "هیچ پیامک دریافتی برای پیدا کردن کد تأیید وجود ندارد.",
+                    "There is no received SMS to find a verification code in."
+                ),
+                speech = localize("هیچ پیامک دریافتی پیدا نکردم.", "I couldn't find any received SMS."),
                 kind = "error",
                 followUp = true
             )
@@ -1537,8 +1782,14 @@ class AssistantEngine(
         val code = OtpExtractor.extract(item.body)
         if (code == null) {
             respond(
-                text = "در آخرین پیامک دریافتی از $senderName کد تأییدی پیدا نکردم.",
-                speech = "در آخرین پیامک دریافتی کد تأییدی پیدا نکردم.",
+                text = localize(
+                    "در آخرین پیامک دریافتی از $senderName کد تأییدی پیدا نکردم.",
+                    "I couldn't find a verification code in the latest SMS from $senderName."
+                ),
+                speech = localize(
+                    "در آخرین پیامک دریافتی کد تأییدی پیدا نکردم.",
+                    "I couldn't find a verification code in the latest received SMS."
+                ),
                 kind = "error",
                 detail = item.body.trim().ifEmpty { null },
                 sender = senderName,
@@ -1549,16 +1800,32 @@ class AssistantEngine(
 
         val copied = if (intent.copy) copyToClipboard(code) else false
         val read = intent.read
-        val text = when {
-            intent.copy && copied && read -> "کد تأیید در آخرین پیامک از $senderName پیدا شد، خوانده شد و کپی شد."
-            intent.copy && copied -> "کد تأیید در آخرین پیامک از $senderName پیدا شد و کپی شد."
-            intent.copy -> "کد تأیید پیدا شد؛ اما کپی آن انجام نشد."
-            else -> "کد تأیید در آخرین پیامک از $senderName پیدا شد."
-        }
-        val speechParts = ArrayList<String>()
-        if (read) speechParts.add("کد تأیید شما، ${PersianText.spellDigits(code)} است.")
-        if (intent.copy) speechParts.add(if (copied) "کد را کپی کردم." else "کپی کد انجام نشد.")
-        val speech = if (speechParts.isEmpty()) "کد تأیید پیدا شد." else speechParts.joinToString(" ")
+        val text = localize(
+            fa = when {
+                intent.copy && copied && read -> "کد تأیید در آخرین پیامک از $senderName پیدا شد، خوانده شد و کپی شد."
+                intent.copy && copied -> "کد تأیید در آخرین پیامک از $senderName پیدا شد و کپی شد."
+                intent.copy -> "کد تأیید پیدا شد؛ اما کپی آن انجام نشد."
+                else -> "کد تأیید در آخرین پیامک از $senderName پیدا شد."
+            },
+            en = when {
+                intent.copy && copied && read -> "The verification code in the latest SMS from $senderName was found, read and copied."
+                intent.copy && copied -> "The verification code in the latest SMS from $senderName was found and copied."
+                intent.copy -> "The verification code was found, but copying it failed."
+                else -> "The verification code in the latest SMS from $senderName was found."
+            }
+        )
+        val speech = localize(
+            fa = buildString {
+                if (read) append("کد تأیید شما، ${PersianText.spellDigits(code)} است. ")
+                if (intent.copy) append(if (copied) "کد را کپی کردم." else "کپی کد انجام نشد.")
+                if (isEmpty()) append("کد تأیید پیدا شد.")
+            }.trim(),
+            en = buildString {
+                if (read) append("Your verification code is $code. ")
+                if (intent.copy) append(if (copied) "I copied the code." else "Copying the code failed.")
+                if (isEmpty()) append("The verification code was found.")
+            }.trim()
+        )
 
         respond(
             text = text,
@@ -1573,21 +1840,24 @@ class AssistantEngine(
 
     private suspend fun handleSendSms(rawRecipient: String, message: String) {
         if (!PermissionUtils.isGranted(appContext, TinoPermission.SEND_SMS)) {
-            respondNeedPermission("ارسال پیامک", TinoPermission.SEND_SMS)
+            respondNeedPermission(localize("ارسال پیامک", "sending SMS"), TinoPermission.SEND_SMS)
             return
         }
         val query = rawRecipient.trim()
         if (query.isBlank()) {
             respond(
-                text = "مخاطب پیام را متوجه نشدم. مثلاً بگویید «به محمد رضایی پیامک بده که فردا می‌آیم».",
-                speech = "مخاطب پیام را متوجه نشدم.",
+                text = localize(
+                    "مخاطب پیام را متوجه نشدم. مثلاً بگویید «به محمد رضایی پیامک بده که فردا می‌آیم».",
+                    "I didn't get the message recipient. For example, say \"send a SMS to Mohammad Rezaei that I'll be there tomorrow\"."
+                ),
+                speech = localize("مخاطب پیام را متوجه نشدم.", "I didn't get the message recipient."),
                 kind = "error",
                 followUp = true
             )
             return
         }
         if (!ContactResolver.isPhoneNumber(query) && !PermissionUtils.isGranted(appContext, TinoPermission.READ_CONTACTS)) {
-            respondNeedPermission("پیدا کردن مخاطب", TinoPermission.READ_CONTACTS)
+            respondNeedPermission(localize("پیدا کردن مخاطب", "finding contacts"), TinoPermission.READ_CONTACTS)
             return
         }
 
@@ -1596,8 +1866,14 @@ class AssistantEngine(
                 if (message.isBlank()) {
                     pendingAction = PendingAction.AskSmsText(result.contact)
                     respond(
-                        text = "متن پیام برای ${result.contact.name} چیست؟ بگویید یا بنویسید.",
-                        speech = "چه پیامی برای ${result.contact.name} بنویسم؟",
+                        text = localize(
+                            "متن پیام برای ${result.contact.name} چیست؟ بگویید یا بنویسید.",
+                            "What should the message to ${result.contact.name} say? Say or type it."
+                        ),
+                        speech = localize(
+                            "چه پیامی برای ${result.contact.name} بنویسم؟",
+                            "What message should I write to ${result.contact.name}?"
+                        ),
                         kind = "text",
                         followUp = true
                     )
@@ -1612,20 +1888,33 @@ class AssistantEngine(
                     ChatChoice(option.id, choiceLabel(option.candidate), if (index == 0) "primary" else "secondary")
                 }
                 respond(
-                    text = "چند مخاطب پیدا کردم. پیام برای کدام ارسال شود؟",
-                    speech = "چند مخاطب پیدا کردم. پیام برای کدام ارسال شود؟",
+                    text = localize(
+                        "چند مخاطب پیدا کردم. پیام برای کدام ارسال شود؟",
+                        "I found several contacts. Who should the message go to?"
+                    ),
+                    speech = localize(
+                        "چند مخاطب پیدا کردم. پیام برای کدام ارسال شود؟",
+                        "I found several contacts. Who should the message go to?"
+                    ),
                     kind = "choice",
                     choices = choices,
                     followUp = true
                 )
             }
             is ContactLookupResult.NotFound -> respond(
-                text = "مخاطبی با نام «${result.query}» پیدا نکردم؛ پیام ارسال نشد.",
-                speech = "مخاطبی با این نام پیدا نکردم. پیام ارسال نشد.",
+                text = localize(
+                    "مخاطبی با نام «${result.query}» پیدا نکردم؛ پیام ارسال نشد.",
+                    "I couldn't find a contact named “${result.query}”; the message was not sent."
+                ),
+                speech = localize(
+                    "مخاطبی با این نام پیدا نکردم. پیام ارسال نشد.",
+                    "I couldn't find a contact with that name. The message was not sent."
+                ),
                 kind = "error",
                 followUp = true
             )
-            ContactLookupResult.NoPermission -> respondNeedPermission("پیدا کردن مخاطب", TinoPermission.READ_CONTACTS)
+            ContactLookupResult.NoPermission ->
+                respondNeedPermission(localize("پیدا کردن مخاطب", "finding contacts"), TinoPermission.READ_CONTACTS)
         }
     }
 
@@ -1644,12 +1933,15 @@ class AssistantEngine(
         pendingAction = confirm
         val label = confirm.contact.name
         val choices = listOf(
-            ChatChoice(confirm.confirmId, "بله، ارسال کن", "primary"),
-            ChatChoice(confirm.cancelId, "لغو", "danger")
+            ChatChoice(confirm.confirmId, localize("بله، ارسال کن", "Yes, send").resolved(), "primary"),
+            ChatChoice(confirm.cancelId, localize("لغو", "Cancel").resolved(), "danger")
         )
         respond(
-            text = "این پیام برای $label ارسال شود؟",
-            speech = "برای $label این پیام را می‌فرستم: ${confirm.text}. اگر درست است بگویید بله.",
+            text = localize("این پیام برای $label ارسال شود؟", "Should this message be sent to $label?"),
+            speech = localize(
+                fa = "برای $label این پیام را می‌فرستم: ${confirm.text}. اگر درست است بگویید بله.",
+                en = "I'm about to send this message to $label: ${confirm.text}. If it's correct, say yes."
+            ),
             kind = "confirm",
             detail = confirm.text,
             choices = choices,
@@ -1659,43 +1951,70 @@ class AssistantEngine(
 
     private suspend fun sendSmsAndRespond(contact: ContactCandidate, text: String) {
         if (!PermissionUtils.isGranted(appContext, TinoPermission.SEND_SMS)) {
-            respondNeedPermission("ارسال پیامک", TinoPermission.SEND_SMS)
+            respondNeedPermission(localize("ارسال پیامک", "sending SMS"), TinoPermission.SEND_SMS)
             return
         }
         when (val result = withContext(Dispatchers.IO) { smsHelper.sendSms(contact.number, text) }) {
             SmsSendResult.Sent -> respond(
-                text = "پیام برای ${contact.name} ارسال شد.",
-                speech = "پیام برای ${contact.name} ارسال شد.",
+                text = localize("پیام برای ${contact.name} ارسال شد.", "The message to ${contact.name} was sent."),
+                speech = localize("پیام برای ${contact.name} ارسال شد.", "The message to ${contact.name} was sent."),
                 kind = "smsSent",
                 detail = text,
                 followUp = true
             )
             SmsSendResult.NoRadio -> respond(
-                text = "این دستگاه امکان ارسال پیامک ندارد؛ پیام ارسال نشد.",
-                speech = "این دستگاه امکان ارسال پیامک ندارد. پیام ارسال نشد.",
+                text = localize(
+                    "این دستگاه امکان ارسال پیامک ندارد؛ پیام ارسال نشد.",
+                    "This device can't send SMS; the message was not sent."
+                ),
+                speech = localize(
+                    "این دستگاه امکان ارسال پیامک ندارد. پیام ارسال نشد.",
+                    "This device can't send SMS. The message was not sent."
+                ),
                 kind = "error",
                 detail = text,
                 followUp = true
             )
             is SmsSendResult.Failed -> {
-                val textResult: String
-                val speechResult: String
+                val textResult: LocalizedText
+                val speechResult: LocalizedText
                 when (result.errorCode) {
                     SmsManager.RESULT_ERROR_RADIO_OFF -> {
-                        textResult = "ارسال پیام برای ${contact.name} ناموفق بود؛ آنتن گوشی یا حالت هواپیما را بررسی کنید."
-                        speechResult = "ارسال پیام ناموفق بود. آنتن گوشی خاموش است."
+                        textResult = localize(
+                            "ارسال پیام برای ${contact.name} ناموفق بود؛ آنتن گوشی یا حالت هواپیما را بررسی کنید.",
+                            "Sending the message to ${contact.name} failed; check the phone signal or airplane mode."
+                        )
+                        speechResult = localize(
+                            "ارسال پیام ناموفق بود. آنتن گوشی خاموش است.",
+                            "Sending the message failed. The phone has no signal."
+                        )
                     }
                     SmsManager.RESULT_ERROR_NO_SERVICE -> {
-                        textResult = "ارسال پیام برای ${contact.name} ناموفق بود؛ سرویس پیامک در دسترس نیست."
-                        speechResult = "ارسال پیام ناموفق بود. سرویس پیامک در دسترس نیست."
+                        textResult = localize(
+                            "ارسال پیام برای ${contact.name} ناموفق بود؛ سرویس پیامک در دسترس نیست.",
+                            "Sending the message to ${contact.name} failed; the SMS service is unavailable."
+                        )
+                        speechResult = localize(
+                            "ارسال پیام ناموفق بود. سرویس پیامک در دسترس نیست.",
+                            "Sending the message failed. The SMS service is unavailable."
+                        )
                     }
                     SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> {
-                        textResult = "ارسال پیام برای ${contact.name} ناموفق بود؛ تعداد پیام‌های ارسالی بیش از حد مجاز است."
-                        speechResult = "ارسال پیام ناموفق بود. تعداد پیام‌های ارسالی بیش از حد مجاز است."
+                        textResult = localize(
+                            "ارسال پیام برای ${contact.name} ناموفق بود؛ تعداد پیام‌های ارسالی بیش از حد مجاز است.",
+                            "Sending the message to ${contact.name} failed; the allowed number of messages was exceeded."
+                        )
+                        speechResult = localize(
+                            "ارسال پیام ناموفق بود. تعداد پیام‌های ارسالی بیش از حد مجاز است.",
+                            "Sending the message failed. The allowed number of messages was exceeded."
+                        )
                     }
                     else -> {
-                        textResult = "ارسال پیام برای ${contact.name} ناموفق بود. ممکن است سرویس پیامک یا سیم‌کارت در دسترس نباشد."
-                        speechResult = "ارسال پیام ناموفق بود."
+                        textResult = localize(
+                            "ارسال پیام برای ${contact.name} ناموفق بود. ممکن است سرویس پیامک یا سیم‌کارت در دسترس نباشد.",
+                            "Sending the message to ${contact.name} failed. The SMS service or SIM card may be unavailable."
+                        )
+                        speechResult = localize("ارسال پیام ناموفق بود.", "Sending the message failed.")
                     }
                 }
                 respond(
@@ -1722,8 +2041,14 @@ class AssistantEngine(
         }
         if (percent !in 0..100) {
             respond(
-                text = "در حال حاضر نمی‌توانم میزان شارژ باتری را بخوانم.",
-                speech = "در حال حاضر نمی‌توانم میزان شارژ باتری را بخوانم.",
+                text = localize(
+                    "در حال حاضر نمی‌توانم میزان شارژ باتری را بخوانم.",
+                    "I can't read the battery level right now."
+                ),
+                speech = localize(
+                    "در حال حاضر نمی‌توانم میزان شارژ باتری را بخوانم.",
+                    "I can't read the battery level right now."
+                ),
                 kind = "error",
                 followUp = true
             )
@@ -1731,13 +2056,23 @@ class AssistantEngine(
         }
         val charging = runCatching { batteryManager?.isCharging == true }.getOrDefault(false)
         val percentText = PersianText.toPersianDigits(percent.toString())
-        val text = "شارژ باتری $percentText درصد است" + if (charging) " و گوشی در حال شارژ است." else "."
-        respond(text = text, speech = text, kind = "battery", followUp = true)
+        respond(
+            text = localize(
+                fa = "شارژ باتری $percentText درصد است" + if (charging) " و گوشی در حال شارژ است." else ".",
+                en = "The battery level is $percent percent" + if (charging) " and the phone is charging." else "."
+            ),
+            speech = localize(
+                fa = "شارژ باتری $percentText درصد است" + if (charging) " و گوشی در حال شارژ است." else ".",
+                en = "The battery level is $percent percent" + if (charging) " and the phone is charging." else "."
+            ),
+            kind = "battery",
+            followUp = true
+        )
     }
 
     private suspend fun handlePlayMusic(random: Boolean) {
         if (!PermissionUtils.isGranted(appContext, TinoPermission.READ_MEDIA_AUDIO)) {
-            respondNeedPermission("پخش آهنگ", TinoPermission.READ_MEDIA_AUDIO)
+            respondNeedPermission(localize("پخش آهنگ", "playing music"), TinoPermission.READ_MEDIA_AUDIO)
             return
         }
         val track: AudioTrack? = withContext(Dispatchers.IO) {
@@ -1745,8 +2080,11 @@ class AssistantEngine(
         }
         if (track == null) {
             respond(
-                text = "هیچ آهنگی در گوشی پیدا نکردم. مطمئن شوید فایل‌های صوتی روی گوشی ذخیره شده‌اند.",
-                speech = "هیچ آهنگی در گوشی پیدا نکردم.",
+                text = localize(
+                    "هیچ آهنگی در گوشی پیدا نکردم. مطمئن شوید فایل‌های صوتی روی گوشی ذخیره شده‌اند.",
+                    "I couldn't find any songs on the phone. Make sure audio files are stored on the device."
+                ),
+                speech = localize("هیچ آهنگی در گوشی پیدا نکردم.", "I couldn't find any songs on the phone."),
                 kind = "error",
                 followUp = true
             )
@@ -1754,13 +2092,24 @@ class AssistantEngine(
         }
         val title = track.title
         val artistPart = if (track.artist.isNotBlank()) " از ${track.artist}" else ""
-        val speech = if (random) {
-            "آهنگ تصادفی «$title»$artistPart را پخش می‌کنم."
-        } else {
-            "آخرین آهنگ «$title»$artistPart را پخش می‌کنم."
-        }
+        val artistPartEn = if (track.artist.isNotBlank()) " by ${track.artist}" else ""
+        val speech = localize(
+            fa = if (random) {
+                "آهنگ تصادفی «$title»$artistPart را پخش می‌کنم."
+            } else {
+                "آخرین آهنگ «$title»$artistPart را پخش می‌کنم."
+            },
+            en = if (random) {
+                "Playing a random song: $title$artistPartEn."
+            } else {
+                "Playing the last song: $title$artistPartEn."
+            }
+        )
         respond(
-            text = if (random) "پخش آهنگ تصادفی: «$title»$artistPart" else "پخش آخرین آهنگ: «$title»$artistPart",
+            text = localize(
+                fa = if (random) "پخش آهنگ تصادفی: «$title»$artistPart" else "پخش آخرین آهنگ: «$title»$artistPart",
+                en = if (random) "Playing a random song: $title$artistPartEn" else "Playing the last song: $title$artistPartEn"
+            ),
             speech = speech,
             kind = "music",
             detail = if (track.artist.isNotBlank()) "$title — ${track.artist}" else title,
@@ -1787,8 +2136,14 @@ class AssistantEngine(
     private fun handleStopMusic() {
         val wasPlaying = musicHelper.stop()
         respond(
-            text = if (wasPlaying) "پخش آهنگ متوقف شد." else "در حال حاضر آهنگی در حال پخش نیست.",
-            speech = if (wasPlaying) "پخش آهنگ متوقف شد." else "آهنگی در حال پخش نیست.",
+            text = localize(
+                fa = if (wasPlaying) "پخش آهنگ متوقف شد." else "در حال حاضر آهنگی در حال پخش نیست.",
+                en = if (wasPlaying) "Music playback stopped." else "No music is playing right now."
+            ),
+            speech = localize(
+                fa = if (wasPlaying) "پخش آهنگ متوقف شد." else "آهنگی در حال پخش نیست.",
+                en = if (wasPlaying) "Music playback stopped." else "No music is playing."
+            ),
             kind = "ack",
             followUp = true
         )
@@ -1798,8 +2153,11 @@ class AssistantEngine(
         val query = rawQuery.trim()
         if (query.isBlank()) {
             respond(
-                text = "نام برنامه را متوجه نشدم. مثلاً بگویید «تلگرام را باز کن».",
-                speech = "نام برنامه را متوجه نشدم.",
+                text = localize(
+                    "نام برنامه را متوجه نشدم. مثلاً بگویید «تلگرام را باز کن».",
+                    "I didn't get the app name. For example, say \"open Telegram\"."
+                ),
+                speech = localize("نام برنامه را متوجه نشدم.", "I didn't get the app name."),
                 kind = "error",
                 followUp = true
             )
@@ -1808,15 +2166,18 @@ class AssistantEngine(
         val result = withContext(Dispatchers.IO) { appLauncher.open(query) }
         if (result.opened) {
             respond(
-                text = "برنامه «${result.label}» باز شد.",
-                speech = "برنامه ${result.label} باز شد.",
+                text = localize("برنامه «${result.label}» باز شد.", "The app “${result.label}” was opened."),
+                speech = localize("برنامه ${result.label} باز شد.", "The app ${result.label} was opened."),
                 kind = "ack",
                 followUp = false
             )
         } else {
             respond(
-                text = "برنامه‌ای با نام «$query» روی گوشی پیدا نکردم.",
-                speech = "برنامه‌ای با این نام پیدا نکردم.",
+                text = localize(
+                    "برنامه‌ای با نام «$query» روی گوشی پیدا نکردم.",
+                    "I couldn't find an app named “$query” on the phone."
+                ),
+                speech = localize("برنامه‌ای با این نام پیدا نکردم.", "I couldn't find an app with that name."),
                 kind = "error",
                 followUp = true
             )
@@ -1846,8 +2207,8 @@ class AssistantEngine(
     // ---------------------------------------------------------------------
 
     private fun respond(
-        text: String,
-        speech: String = text,
+        text: LocalizedText,
+        speech: LocalizedText = text,
         kind: String = "text",
         detail: String? = null,
         sender: String? = null,
@@ -1862,7 +2223,7 @@ class AssistantEngine(
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 role = "assistant",
-                text = text,
+                text = text.resolved(),
                 kind = kind,
                 detail = detail,
                 sender = sender,
@@ -1870,30 +2231,40 @@ class AssistantEngine(
                 choices = choices
             )
         )
-        speakAndThen(speech, speechLang, forceSpeak) {
+        speakAndThen(speech.resolved(), speechLang, forceSpeak) {
             if (afterSpeech != null) afterSpeech() else finishTurn(followUp)
         }
     }
 
-    private fun promptOnly(speech: String, followUp: Boolean = true) {
+    private fun promptOnly(speech: LocalizedText, followUp: Boolean = true) {
         _state.update {
-            it.copy(status = AssistantStatus.PROCESSING, message = EngineMessages.THINKING, partial = "", amplitude = 0f)
+            it.copy(status = AssistantStatus.PROCESSING, message = EngineMessages.THINKING.resolved(), partial = "", amplitude = 0f)
         }
-        speakAndThen(speech, SpeechLang.PERSIAN) {
+        speakAndThen(speech.resolved(), SpeechLang.AUTO) {
             finishTurn(followUp)
         }
     }
 
-    private fun respondNeedPermission(feature: String, permission: TinoPermission) {
+    private fun respondNeedPermission(feature: LocalizedText, permission: TinoPermission) {
         respond(
-            text = "برای $feature به دسترسی «${permission.title}» نیاز دارم. آن را از بخش «مدیریت دسترسی‌ها» فعال کنید.",
-            speech = "برای این کار، دسترسی ${permission.title} را به تینو بدهید.",
+            text = localize(
+                "برای ${feature.fa} به دسترسی «${permission.title}» نیاز دارم. آن را از بخش «مدیریت دسترسی‌ها» فعال کنید.",
+                "I need the “${permission.titleEn}” permission to ${feature.en}. You can enable it in App permissions."
+            ),
+            speech = localize(
+                "برای این کار، دسترسی ${permission.title} را به تینو بدهید.",
+                "To do this, please grant Tino the ${permission.titleEn} permission."
+            ),
             kind = "permission",
             followUp = false
         )
     }
 
     private fun finishTurn(followUpAllowed: Boolean) {
+        if (widgetSession) {
+            enterIdleOrStandby()
+            return
+        }
         val canListenNow = serviceActive || appVisible
         if (followUpAllowed && canListenNow && (settings.conversationMode || pendingAction != null)) {
             if (!PermissionUtils.isGranted(appContext, TinoPermission.RECORD_AUDIO)) {
@@ -1912,11 +2283,25 @@ class AssistantEngine(
         cancelScheduledListening()
         cancelRecognizer()
         sessionSource = SessionSource.NONE
+        val stopServiceForWidget = widgetSession && serviceActive && !settings.wakeWordEnabled
+        widgetSession = false
+        if (stopServiceForWidget) {
+            _state.update {
+                it.copy(
+                    status = AssistantStatus.IDLE,
+                    message = EngineMessages.IDLE.resolved(),
+                    partial = "",
+                    amplitude = 0f
+                )
+            }
+            WakeWordService.stop(appContext)
+            return
+        }
         if (serviceActive) {
             _state.update {
                 it.copy(
                     status = AssistantStatus.STANDBY,
-                    message = EngineMessages.STANDBY,
+                    message = EngineMessages.STANDBY.resolved(),
                     partial = "",
                     amplitude = 0f
                 )
@@ -1926,7 +2311,7 @@ class AssistantEngine(
             _state.update {
                 it.copy(
                     status = AssistantStatus.IDLE,
-                    message = EngineMessages.IDLE,
+                    message = EngineMessages.IDLE.resolved(),
                     partial = "",
                     amplitude = 0f
                 )
@@ -1951,23 +2336,41 @@ class AssistantEngine(
     }
 
     companion object {
-        private val HELP_TEXT = """
-            من می‌توانم این کارها را انجام دهم:
-            • تماس: «با محمد رضایی تماس بگیر»
-            • خواندن پیامک: «آخرین پیامک دریافتی را بخوان»
-            • کد تأیید: «کد تأیید در آخرین پیامک را بخوان و کپی کن»
-            • ارسال پیامک: «به محمد رضایی پیامک بده که فردا می‌آیم»
-            • ساعت و تاریخ: «ساعت چند است؟» یا «امروز چند شنبه است؟»
-            • شارژ باتری: «شارژ باتری چقدر است؟»
-            • باز کردن برنامه: «تلگرام را باز کن»
-            • پخش آهنگ: «یک آهنگ پخش کن» یا «آخرین آهنگ را پخش کن»
-        """.trimIndent()
+        private val HELP_TEXT = LocalizedText(
+            fa = """
+                من می‌توانم این کارها را انجام دهم:
+                • تماس: «با محمد رضایی تماس بگیر»
+                • خواندن پیامک: «آخرین پیامک دریافتی را بخوان»
+                • کد تأیید: «کد تأیید در آخرین پیامک را بخوان و کپی کن»
+                • ارسال پیامک: «به محمد رضایی پیامک بده که فردا می‌آیم»
+                • ساعت و تاریخ: «ساعت چند است؟» یا «امروز چند شنبه است؟»
+                • شارژ باتری: «شارژ باتری چقدر است؟»
+                • باز کردن برنامه: «تلگرام را باز کن»
+                • پخش آهنگ: «یک آهنگ پخش کن» یا «آخرین آهنگ را پخش کن»
+            """.trimIndent(),
+            en = """
+                I can do these things:
+                • Calls: say \"call Mohammad Rezaei\"
+                • Read SMS: say \"read my latest received SMS\"
+                • Verification code: say \"read and copy the verification code from the latest SMS\"
+                • Send SMS: say \"send a SMS to Mohammad Rezaei that I'll be there tomorrow\"
+                • Time and date: say \"what time is it?\" or \"what day is today?\"
+                • Battery: say \"how is the battery charge?\"
+                • Open apps: say \"open Telegram\"
+                • Music: say \"play a song\" or \"play the last song\"
+            """.trimIndent()
+        )
 
-        private const val HELP_SPEECH =
-            "می‌توانم با مخاطبین تماس بگیرم، آخرین پیامک را بخوانم، کد تأیید را پیدا و کپی کنم، " +
-                "پیامک بفرستم، ساعت، تاریخ و شارژ باتری را بگویم، آهنگ پخش کنم و برنامه‌ها را باز کنم."
+        private val HELP_SPEECH = LocalizedText(
+            fa = "می‌توانم با مخاطبین تماس بگیرم، آخرین پیامک را بخوانم، کد تأیید را پیدا و کپی کنم، " +
+                "پیامک بفرستم، ساعت، تاریخ و شارژ باتری را بگویم، آهنگ پخش کنم و برنامه‌ها را باز کنم.",
+            en = "I can call your contacts, read your latest SMS, find and copy verification codes, " +
+                "send messages, tell the time, date and battery level, play music and open apps."
+        )
 
-        private const val UNKNOWN_TEXT =
-            "متوجه نشدم. مثلاً بگویید «با محمد رضایی تماس بگیر»، «آخرین پیامک را بخوان»، «یک آهنگ پخش کن» یا «تلگرام را باز کن»."
+        private val UNKNOWN_TEXT = LocalizedText(
+            fa = "متوجه نشدم. مثلاً بگویید «با محمد رضایی تماس بگیر»، «آخرین پیامک را بخوان»، «یک آهنگ پخش کن» یا «تلگرام را باز کن».",
+            en = "I didn't understand. For example, say \"call Mohammad Rezaei\", \"read my latest SMS\", \"play a song\" or \"open Telegram\"."
+        )
     }
 }

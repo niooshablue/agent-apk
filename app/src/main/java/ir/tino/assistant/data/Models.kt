@@ -20,11 +20,17 @@ data class ChatMessage(
     val isUser: Boolean get() = role == "user"
 }
 
+data class LocalizedText(
+    val fa: String,
+    val en: String
+)
+
 data class AssistantSettings(
     val wakeWordEnabled: Boolean = false,
     val speakReplies: Boolean = true,
     val conversationMode: Boolean = true,
     val speechRate: Float = 1.0f,
     val themeMode: String = "system",
+    val ttsLanguage: String = "auto",
     val onboardingDone: Boolean = false
 )
