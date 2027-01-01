@@ -422,6 +422,12 @@ class AssistantEngine(
     }
 
     private fun isPersianVoiceAvailable(engine: TextToSpeech): Boolean {
+        val voices = runCatching { engine.voices }.getOrDefault(emptySet())
+        val hasPersianVoice = voices.any { voice ->
+            voice.locale.language.equals("fa", ignoreCase = true) ||
+                voice.name.contains("fa", ignoreCase = true)
+        }
+        if (hasPersianVoice) return true
         val candidates = listOf(Locale.forLanguageTag("fa-IR"), Locale.forLanguageTag("fa"))
         return candidates.any { locale ->
             runCatching { engine.isLanguageAvailable(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
@@ -455,7 +461,7 @@ class AssistantEngine(
         }
     }
 
-    private fun resolveLocale(engine: TextToSpeech, lang: SpeechLang, text: String): Locale {
+    private fun resolveLocale(engine: TextToSpeech, lang: SpeechLang, text: String): Locale? {
         val wantsPersian = when (lang) {
             SpeechLang.PERSIAN -> true
             SpeechLang.ENGLISH -> false
@@ -468,7 +474,7 @@ class AssistantEngine(
                     .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                 if (result >= TextToSpeech.LANG_AVAILABLE) return locale
             }
-            return Locale.getDefault()
+            return null
         }
         val english = Locale.US
         val result = runCatching { engine.isLanguageAvailable(english) }
@@ -547,6 +553,18 @@ class AssistantEngine(
         previousJob?.cancel()
 
         val locale = resolveLocale(engine, lang, text)
+        // If Persian is not available, show the text instead of silently falling back to English.
+        if (locale == null) {
+            // Persian TTS not available - add message and return
+            _state.update {
+                it.copy(status = AssistantStatus.ERROR, message = "صداي فارسی تنظیم نشده است. پاسخ به صورت متن نمایش داده می‌شود.", partial = "", amplitude = 0f)
+            }
+            addMessage(
+                ChatMessage(id = UUID.randomUUID().toString(), role = "assistant", text = "صداي فارسی تنظیم نشده است. پاسخ به صورت متن نمایش داده می‌شود.", kind = "error")
+            )
+            finishSpeech(generation)
+            return
+        }
         val languageResult = runCatching { engine.setLanguage(locale) }
             .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
         if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -789,7 +807,7 @@ class AssistantEngine(
                 } else {
                     purpose = ListenPurpose.NONE
                     _state.update { it.copy(amplitude = 0f) }
-                    scheduleListeningRestart(ListenPurpose.WAKE, false, 150)
+                    scheduleListeningRestart(ListenPurpose.WAKE, false, 600)
                 }
             }
             ListenPurpose.COMMAND -> {
@@ -821,12 +839,12 @@ class AssistantEngine(
                 destroyRecognizer()
                 scheduleListeningRestart(ListenPurpose.WAKE, false, 900)
             }
-            SpeechRecognizer.ERROR_AUDIO -> scheduleListeningRestart(ListenPurpose.WAKE, false, 2000)
+            SpeechRecognizer.ERROR_AUDIO -> scheduleListeningRestart(ListenPurpose.WAKE, false, 3000)
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
             SpeechRecognizer.ERROR_SERVER,
             SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
-            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> scheduleListeningRestart(ListenPurpose.WAKE, false, 1600)
+            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> scheduleListeningRestart(ListenPurpose.WAKE, false, 2000)
             SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
             SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
                 _state.update {
@@ -835,11 +853,11 @@ class AssistantEngine(
                         message = "زبان فارسی برای تشخیص گفتار در دسترس نیست. آن را در تنظیمات سرویس صوتی اضافه کنید."
                     )
                 }
-                scheduleListeningRestart(ListenPurpose.WAKE, false, 5000)
+                scheduleListeningRestart(ListenPurpose.WAKE, false, 8000)
             }
             SpeechRecognizer.ERROR_NO_MATCH,
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleListeningRestart(ListenPurpose.WAKE, false, 150)
-            else -> scheduleListeningRestart(ListenPurpose.WAKE, false, 700)
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleListeningRestart(ListenPurpose.WAKE, false, 800)
+            else -> scheduleListeningRestart(ListenPurpose.WAKE, false, 1200)
         }
     }
 
@@ -850,17 +868,14 @@ class AssistantEngine(
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> handleNoSpeech()
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                 destroyRecognizer()
-                handleSpeechUnavailable(
-                    "سرویس تشخیص گفتار مشغول است. لطفاً چند لحظه بعد دوباره امتحان کنید.",
-                    addBubble = !isFollowUp
-                )
+                scheduleListeningRestart(ListenPurpose.COMMAND, false, 900)
             }
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
             SpeechRecognizer.ERROR_SERVER,
             SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
             SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> handleSpeechUnavailable(
-                "سرویس تشخیص گفتار فارسی پاسخ نداد. اتصال اینترنت و زبان فارسی سرویس صوتی را بررسی کنید یا دستور را تایپ کنید.",
+                "سرویس تشخیص گفتار فارسی پاسخ نداد. اینترنت را بررسی کنید یا دستور را تایپ کنید.",
                 addBubble = !isFollowUp
             )
             else -> handleSpeechUnavailable(

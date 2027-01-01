@@ -35,6 +35,7 @@ class ContactResolver(private val context: Context) {
         }
         val contacts = runCatching { loadContacts() }.getOrElse { return ContactLookupResult.NoPermission }
         val normalizedQuery = PersianText.normalize(rawQuery)
+        val transliteratedQuery = Transliteration.normalizeToPersian(normalizedQuery)
         if (contacts.isEmpty() || normalizedQuery.isBlank()) {
             return ContactLookupResult.NotFound(normalizedQuery, emptyList())
         }
@@ -130,7 +131,9 @@ class ContactResolver(private val context: Context) {
 
         val nameVariants = listOf(
             stripHonorifics(PersianText.normalize(rawName)),
-            PersianText.normalize(rawName)
+            PersianText.normalize(rawName),
+            Transliteration.normalizeToPersian(rawName),
+            Transliteration.normalizeToFinglish(rawName)
         ).filter { it.isNotBlank() }.distinct()
 
         var best = 0
